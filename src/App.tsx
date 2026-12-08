@@ -5,7 +5,12 @@ import { CorridorBreakdownView } from './components/CorridorBreakdownView';
 import { LeftBriefingPanel } from './components/LeftBriefingPanel';
 import { ModelTrainingView } from './components/ModelTrainingView';
 import { UkMapStage } from './components/UkMapStage';
-import type { AltitudeBandId, ForecastResponse, TrainingConfig } from './shared/ukAirspace';
+import type {
+  AirspaceEventType,
+  AltitudeBandId,
+  ForecastResponse,
+  TrainingConfig,
+} from './shared/ukAirspace';
 import {
   loadSoundAlertsEnabled,
   playArmedConfirmationChime,
@@ -304,6 +309,57 @@ export default function App() {
     setFocusTrigger((n) => n + 1);
   }, []);
 
+  const handleAddCustomEvent = useCallback(
+    async (input: {
+      title: string;
+      type: AirspaceEventType;
+      sectorId: string;
+      startHourUtc: number;
+      endHourUtc: number;
+      congestionDeltaPts: number;
+      notamRef?: string;
+    }) => {
+      setIsTraining(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        });
+        const body = (await res.json()) as ForecastResponse & { error?: string };
+        if (!res.ok) {
+          throw new Error(body.error ?? `Failed to add event/NOTAM (${res.status})`);
+        }
+        setData(body);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to add custom event/NOTAM.');
+      } finally {
+        setIsTraining(false);
+      }
+    },
+    []
+  );
+
+  const handleDeleteCustomEvent = useCallback(async (eventId: string) => {
+    setIsTraining(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/events/${encodeURIComponent(eventId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to remove custom event (${res.status})`);
+      }
+      const payload = (await res.json()) as ForecastResponse;
+      setData(payload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove custom event/NOTAM.');
+    } finally {
+      setIsTraining(false);
+    }
+  }, []);
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#07090E] text-slate-100 overflow-hidden">
       {/* Strict 3-Zone Top Bar Contract */}
@@ -481,6 +537,12 @@ export default function App() {
                 soundAlertsEnabled={soundAlertsEnabled}
                 onToggleSoundAlerts={handleToggleSoundAlerts}
                 onTestSoundAlert={handleTestSoundAlert}
+                calendarStatus={data.calendarStatus}
+                activeTargetDateEvents={data.activeTargetDateEvents}
+                upcomingUkEvents={data.upcomingUkEvents}
+                onAddCustomEvent={handleAddCustomEvent}
+                onDeleteCustomEvent={handleDeleteCustomEvent}
+                isUpdatingEvents={isTraining}
               />
 
               <main className="flex-1 flex flex-col min-w-0 min-h-0">
@@ -503,6 +565,8 @@ export default function App() {
                   targetDateIso={data.targetDateIso}
                   targetDayName={data.targetDayName}
                   isTargetWeekend={data.isTargetWeekend}
+                  calendarStatus={data.calendarStatus}
+                  activeEventCount={data.activeTargetDateEvents.length}
                   hourlySummary={data.hourlyUkSummary[altitudeBand]}
                   selectedHourUtc={selectedHourUtc}
                   onChangeHourUtc={(h) => {

@@ -580,12 +580,41 @@ export interface BandForecast {
   densityLabel: 'Low' | 'Moderate' | 'High' | 'Severe';
 }
 
+export type AirspaceEventType = 'Airshow' | 'Fly-In' | 'RA(T) NOTAM' | 'Military Exercise';
+
+export interface AirspaceEventInfo {
+  id: string;
+  title: string;
+  type: AirspaceEventType;
+  region: UkSector['region'];
+  sectorId?: string;
+  icaoOrCode?: string;
+  startDateIso: string;
+  endDateIso: string;
+  startHourUtc: number;
+  endHourUtc: number;
+  notamRef?: string;
+  congestionDeltaPts: number; // local sector congestion delta (+ surge or corridor compression)
+  regionalWeight: number; // 0..1 regional spillover intensity for Ridge feature vector
+  summary: string;
+  isCustom?: boolean;
+}
+
+export interface CalendarDayStatus {
+  isBankHoliday: boolean;
+  bankHolidayName: string | null;
+  isBankHolidayWeekend: boolean;
+  isSchoolHoliday: boolean;
+  schoolHolidayName: string | null;
+}
+
 export interface SectorHourForecast {
   sectorId: string;
   hourUtc: number;
   flightCategory: FlightCategory;
   weather: HourlyWeatherSnapshot;
   topDrivers: string[];
+  activeEvents: AirspaceEventInfo[];
   bands: Record<AltitudeBandId, BandForecast>;
 }
 
@@ -681,6 +710,9 @@ export interface ForecastResponse {
   targetDateIso: string;
   targetDayName: string;
   isTargetWeekend: boolean;
+  calendarStatus: CalendarDayStatus;
+  activeTargetDateEvents: AirspaceEventInfo[];
+  upcomingUkEvents: AirspaceEventInfo[];
   generatedAtIso: string;
   forecastWeatherSource: 'open-meteo-live' | 'calibrated-fallback';
   sectors: UkSector[];

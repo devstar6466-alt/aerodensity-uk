@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
-import { Crosshair, Eye, History, Layers, Sparkles, Volume2, VolumeX, Wind } from 'lucide-react';
+import { type FormEvent, useEffect, useState } from 'react';
+import { Calendar, Crosshair, Eye, History, Layers, Plus, Radio, Sparkles, Trash2, Volume2, VolumeX, Wind } from 'lucide-react';
 import {
   ALTITUDE_BANDS,
+  type AirspaceEventInfo,
+  type AirspaceEventType,
   type AltitudeBandId,
+  type CalendarDayStatus,
   type HistoricalAnalogSummary,
   type SectorHourForecast,
   type UkSector,
@@ -27,6 +30,20 @@ interface LeftBriefingPanelProps {
   soundAlertsEnabled?: boolean;
   onToggleSoundAlerts?: () => void;
   onTestSoundAlert?: (level: 'high' | 'severe') => void;
+  calendarStatus?: CalendarDayStatus;
+  activeTargetDateEvents?: AirspaceEventInfo[];
+  upcomingUkEvents?: AirspaceEventInfo[];
+  onAddCustomEvent?: (input: {
+    title: string;
+    type: AirspaceEventType;
+    sectorId: string;
+    startHourUtc: number;
+    endHourUtc: number;
+    congestionDeltaPts: number;
+    notamRef?: string;
+  }) => Promise<void>;
+  onDeleteCustomEvent?: (eventId: string) => Promise<void>;
+  isUpdatingEvents?: boolean;
 }
 
 export function LeftBriefingPanel({
@@ -47,6 +64,12 @@ export function LeftBriefingPanel({
   soundAlertsEnabled = true,
   onToggleSoundAlerts,
   onTestSoundAlert,
+  calendarStatus,
+  activeTargetDateEvents = [],
+  upcomingUkEvents = [],
+  onAddCustomEvent,
+  onDeleteCustomEvent,
+  isUpdatingEvents = false,
 }: LeftBriefingPanelProps) {
   const sector = sectors.find((s) => s.id === selectedSectorId) ?? sectors[0];
   const hourlySeries = sectorForecasts[sector?.id ?? ''] ?? [];
@@ -72,6 +95,11 @@ export function LeftBriefingPanel({
   } | null>(null);
   const [aiBriefingLoading, setAiBriefingLoading] = useState(false);
 
+  const [showAddNotamForm, setShowAddNotamForm] = useState(false);
+  const [newEventTitle, setNewEventTitle] = useState('');
+  const [newEventType, setNewEventType] = useState<AirspaceEventType>('RA(T) NOTAM');
+  const [newEventDelta, setNewEventDelta] = useState(20);
+
   const handleGenerateBriefing = async () => {
     if (!sector?.id) return;
     setAiBriefingLoading(true);
@@ -92,6 +120,21 @@ export function LeftBriefingPanel({
     } finally {
       setAiBriefingLoading(false);
     }
+  };
+
+  const handleSubmitCustomEvent = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onAddCustomEvent || !sector || !newEventTitle.trim()) return;
+    await onAddCustomEvent({
+      title: newEventTitle.trim(),
+      type: newEventType,
+      sectorId: sector.id,
+      startHourUtc: 8,
+      endHourUtc: 17,
+      congestionDeltaPts: newEventDelta,
+    });
+    setNewEventTitle('');
+    setShowAddNotamForm(false);
   };
 
   useEffect(() => {
@@ -376,6 +419,183 @@ export function LeftBriefingPanel({
                   {current.weather.lowCloudPct}% · {current.weather.precipMm.toFixed(1)} mm/h
                 </span>
               </div>
+            </div>
+
+            {/* Calendar, Airshows & NOTAMs Section */}
+            <div className="p-3 bg-[#0E131D] border border-slate-800 rounded space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Events, Holidays & NOTAMs</span>
+                </span>
+                {onAddCustomEvent && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddNotamForm((v) => !v)}
+                    className="text-[11px] text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-0.5 font-medium"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{showAddNotamForm ? 'Close' : 'Add NOTAM'}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Calendar Holiday Badges */}
+              {(calendarStatus?.isBankHoliday || calendarStatus?.isSchoolHoliday) && (
+                <div className="flex flex-wrap gap-1.5">
+                  {calendarStatus.isBankHoliday && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-cyan-500/15 border border-cyan-500/40 text-cyan-200">
+                      <Calendar className="w-3 h-3" />
+                      <span>{calendarStatus.bankHolidayName ?? 'UK Bank Holiday'}</span>
+                    </span>
+                  )}
+                  {calendarStatus.isSchoolHoliday && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] bg-slate-800 border border-slate-700 text-slate-300">
+                      <Calendar className="w-3 h-3" />
+                      <span>{calendarStatus.schoolHolidayName ?? 'School Holiday'}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Quick Custom NOTAM / Fly-In Simulator Form */}
+              {showAddNotamForm && (
+                <form
+                  onSubmit={(e) => void handleSubmitCustomEvent(e)}
+                  className="p-2.5 bg-[#111827] border border-slate-700/80 rounded space-y-2 text-xs"
+                >
+                  <div className="text-[11px] text-slate-300 font-medium">
+                    Simulate Event / NOTAM at <span className="text-cyan-300 font-mono-tabular">{sector.icaoOrCode}</span> (08–17Z)
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    value={newEventTitle}
+                    onChange={(e) => setNewEventTitle(e.target.value)}
+                    placeholder="e.g. Booker Summer Fly-In or Temporary RA(T)"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#0B0F17] border border-slate-700 rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      aria-label="Event or NOTAM type"
+                      value={newEventType}
+                      onChange={(e) => setNewEventType(e.target.value as AirspaceEventType)}
+                      className="px-2 py-1.5 text-xs bg-[#0B0F17] border border-slate-700 rounded text-slate-200"
+                    >
+                      <option value="RA(T) NOTAM">RA(T) NOTAM</option>
+                      <option value="Fly-In">Fly-In</option>
+                      <option value="Airshow">Airshow</option>
+                      <option value="Military Exercise">Military Exercise</option>
+                    </select>
+                    <div className="flex items-center gap-1.5 px-2 py-1 bg-[#0B0F17] border border-slate-700 rounded">
+                      <span className="text-[11px] text-slate-400">Surge:</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={35}
+                        value={newEventDelta}
+                        onChange={(e) => setNewEventDelta(Number(e.target.value))}
+                        className="w-full text-right font-mono-tabular bg-transparent text-amber-300 focus:outline-none"
+                      />
+                      <span className="text-[11px] text-slate-500">pts</span>
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isUpdatingEvents || !newEventTitle.trim()}
+                    className="w-full py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-semibold text-xs transition-colors"
+                  >
+                    {isUpdatingEvents ? 'Applying...' : `Apply to ${sector.icaoOrCode}`}
+                  </button>
+                </form>
+              )}
+
+              {/* Active Events on Selected Sector at Current Hour */}
+              {current.activeEvents && current.activeEvents.length > 0 ? (
+                <div className="space-y-1.5">
+                  {current.activeEvents.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="p-2 rounded bg-amber-950/35 border border-amber-700/50 text-xs space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-medium text-amber-200 leading-snug">
+                          <span className="font-mono-tabular text-[10px] uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 mr-1.5">
+                            {ev.type}
+                          </span>
+                          {ev.title}
+                        </div>
+                        {ev.isCustom && onDeleteCustomEvent && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteCustomEvent(ev.id)}
+                            className="text-slate-400 hover:text-red-300 shrink-0 p-0.5"
+                            title="Remove custom event"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono-tabular text-amber-300/90">
+                        {ev.notamRef} · {String(ev.startHourUtc).padStart(2, '0')}:00–
+                        {String(ev.endHourUtc).padStart(2, '0')}:00Z (+{ev.congestionDeltaPts} pts)
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{ev.summary}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : activeTargetDateEvents.length > 0 ? (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-slate-400">
+                    No active NOTAM at {sector.icaoOrCode} ({String(selectedHourUtc).padStart(2, '0')}Z). Active across UK tomorrow:
+                  </div>
+                  {activeTargetDateEvents.slice(0, 3).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#111827] border border-slate-800 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => ev.sectorId && onSelectSector(ev.sectorId)}
+                        className="text-left truncate hover:text-cyan-300 text-slate-200 flex-1"
+                        title={ev.summary}
+                      >
+                        <span className="font-mono-tabular text-amber-400 font-semibold mr-1.5">
+                          {ev.icaoOrCode ?? ev.region}
+                        </span>
+                        <span>{ev.title}</span>
+                      </button>
+                      {ev.isCustom && onDeleteCustomEvent ? (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteCustomEvent(ev.id)}
+                          className="text-slate-500 hover:text-red-300 shrink-0"
+                          title="Remove custom event"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <span className="font-mono-tabular text-slate-400 shrink-0">
+                          {String(ev.startHourUtc).padStart(2, '0')}–{String(ev.endHourUtc).padStart(2, '0')}Z
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : upcomingUkEvents.length > 0 ? (
+                <div className="space-y-1">
+                  <div className="text-[11px] text-slate-400">Next scheduled UK Airshows & NOTAMs:</div>
+                  {upcomingUkEvents.slice(0, 2).map((ev) => (
+                    <div key={ev.id} className="text-[11px] text-slate-300 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        <span className="font-mono-tabular text-cyan-400 mr-1">{ev.icaoOrCode}</span>
+                        {ev.title}
+                      </span>
+                      <span className="font-mono-tabular text-slate-500 shrink-0">{ev.startDateIso}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             {/* 5-Year Historical Weather-vs-ADS-B Analogs */}

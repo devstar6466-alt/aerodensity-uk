@@ -10,8 +10,15 @@ import {
 } from './src/server/adsbIngestion.ts';
 import { generateAiBriefing } from './src/server/briefingService.ts';
 import { findHistoricalAnalogs, generateNextDayForecast, trainOrGetModel } from './src/server/forecastModel.ts';
+import {
+  addCustomAirspaceEvent,
+  deleteCustomAirspaceEvent,
+  getCustomAirspaceEvents,
+  getEventsForDateAndHour,
+  getUpcomingUkEvents,
+} from './src/server/ukEventsService.ts';
 import { getUsageSummary, recordForecastRun } from './src/server/usageTracker.ts';
-import { getHistorical5YrWeather } from './src/server/weatherService.ts';
+import { getHistorical5YrWeather, getTargetTomorrowUtc } from './src/server/weatherService.ts';
 import { buildProjectZipBuffer } from './src/server/zipExport.ts';
 
 dotenv.config();
@@ -84,6 +91,65 @@ async function startServer() {
       res.status(500).json({
         error: 'Failed to compute 5-year historical analogs.',
       });
+    }
+  });
+
+  app.get('/api/events', (_req, res) => {
+    try {
+      const tomorrow = getTargetTomorrowUtc();
+      res.json({
+        targetDateIso: tomorrow.dateIso,
+        activeTargetDateEvents: getEventsForDateAndHour({ dateIso: tomorrow.dateIso }),
+        upcomingUkEvents: getUpcomingUkEvents(tomorrow.dateIso, 12),
+        customEvents: getCustomAirspaceEvents(),
+      });
+    } catch (error) {
+      console.error('Failed to list UK airspace events:', error);
+      res.status(500).json({ error: 'Unable to load UK airspace event calendar.' });
+    }
+  });
+
+  app.post('/api/events', async (req, res) => {
+    try {
+      const { title, type, sectorId, startDateIso, endDateIso, startHourUtc, endHourUtc, notamRef, congestionDeltaPts, summary } =
+        req.body ?? {};
+      if (typeof title !== 'string' || !title.trim()) {
+        res.status(400).json({ error: 'Event or NOTAM title is required.' });
+        return;
+      }
+      const validTypes = ['Airshow', 'Fly-In', 'RA(T) NOTAM', 'Military Exercise'] as const;
+      const safeType = validTypes.includes(type) ? type : 'RA(T) NOTAM';
+      const tomorrow = getTargetTomorrowUtc();
+
+      addCustomAirspaceEvent({
+        title,
+        type: safeType,
+        sectorId: typeof sectorId === 'string' ? sectorId : 'egtb',
+        startDateIso: typeof startDateIso === 'string' && startDateIso ? startDateIso : tomorrow.dateIso,
+        endDateIso: typeof endDateIso === 'string' && endDateIso ? endDateIso : undefined,
+        startHourUtc: typeof startHourUtc === 'number' ? startHourUtc : 8,
+        endHourUtc: typeof endHourUtc === 'number' ? endHourUtc : 17,
+        notamRef: typeof notamRef === 'string' ? notamRef : undefined,
+        congestionDeltaPts: typeof congestionDeltaPts === 'number' ? congestionDeltaPts : 18,
+        summary: typeof summary === 'string' ? summary : undefined,
+      });
+
+      const payload = await generateNextDayForecast(undefined, true);
+      res.json(payload);
+    } catch (error) {
+      console.error('Failed to add custom airspace event:', error);
+      res.status(500).json({ error: 'Failed to save custom event/NOTAM.' });
+    }
+  });
+
+  app.delete('/api/events/:id', async (req, res) => {
+    try {
+      deleteCustomAirspaceEvent(req.params.id);
+      const payload = await generateNextDayForecast(undefined, true);
+      res.json(payload);
+    } catch (error) {
+      console.error('Failed to delete custom airspace event:', error);
+      res.status(500).json({ error: 'Failed to remove custom event/NOTAM.' });
     }
   });
 

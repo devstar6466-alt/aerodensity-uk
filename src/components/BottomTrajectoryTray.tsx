@@ -1,11 +1,13 @@
 import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
-import type { HourlyUkSummary } from '../shared/ukAirspace';
+import type { CalendarDayStatus, HourlyUkSummary } from '../shared/ukAirspace';
 import { scoreToHex, scoreToTextClass } from '../utils/congestionColor';
 
 interface BottomTrajectoryTrayProps {
   targetDateIso: string;
   targetDayName: string;
   isTargetWeekend: boolean;
+  calendarStatus?: CalendarDayStatus;
+  activeEventCount?: number;
   hourlySummary: HourlyUkSummary[];
   selectedHourUtc: number;
   onChangeHourUtc: (hour: number) => void;
@@ -17,6 +19,8 @@ export function BottomTrajectoryTray({
   targetDateIso,
   targetDayName,
   isTargetWeekend,
+  calendarStatus,
+  activeEventCount = 0,
   hourlySummary,
   selectedHourUtc,
   onChangeHourUtc,
@@ -90,14 +94,25 @@ export function BottomTrajectoryTray({
           </div>
 
           <div>
-            <div className="flex items-baseline gap-2">
+            <div className="flex items-baseline flex-wrap gap-2">
               <span className="font-mono-tabular text-xl font-semibold text-white">
                 {String(selectedHourUtc).padStart(2, '0')}:00 UTC
               </span>
               <span className="text-xs text-slate-400">
                 Tomorrow · {targetDayName} {targetDateIso}
-                {isTargetWeekend ? ' · Weekend Surge' : ''}
+                {calendarStatus?.isBankHoliday
+                  ? ` · ${calendarStatus.bankHolidayName}`
+                  : isTargetWeekend
+                  ? ' · Weekend Surge'
+                  : calendarStatus?.isSchoolHoliday
+                  ? ` · ${calendarStatus.schoolHolidayName}`
+                  : ''}
               </span>
+              {activeEventCount > 0 && (
+                <span className="px-2 py-0.5 text-[10px] font-mono-tabular font-medium rounded bg-amber-500/15 border border-amber-500/40 text-amber-300">
+                  {activeEventCount} Active UK NOTAM{activeEventCount === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
           </div>
         </div>

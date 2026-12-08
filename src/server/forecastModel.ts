@@ -1,5 +1,6 @@
 import type {
   AdsbDatasetSummary,
+  AirspaceEventInfo,
   AltitudeBandId,
   BandForecast,
   FeatureWeightInfo,
@@ -19,6 +20,13 @@ import type {
 } from '../shared/ukAirspace.ts';
 import { UK_SECTORS } from '../shared/ukAirspace.ts';
 import { getActiveAdsbDataset, lookupEmpiricalAdsbTarget } from './adsbIngestion.ts';
+import {
+  getCustomAirspaceEvents,
+  getEventsForDateAndHour,
+  getRegionalEventIntensity,
+  getUkCalendarStatus,
+  getUpcomingUkEvents,
+} from './ukEventsService.ts';
 import {
   getHistorical5YrWeather,
   getRegionBaseWeight,
@@ -47,12 +55,16 @@ const FEATURE_CATALOG: FeatureMeta[] = [
   { key: 'diurnalVfrSurge', label: 'Daylight × VFR Flyability Surge', description: 'Multiplicative surge when ceiling, wind, and visibility align in daylight' },
   { key: 'thermalSoaringSurge', label: 'Warm Thermal VMC Surge', description: 'Spring–summer warm clear-air cross-country & gliding amplification' },
   { key: 'fairWeekendSqueeze', label: 'Fair-Weather Weekend Squeeze', description: 'Multiplicative weekend surge when VFR flyability aligns with Sat/Sun demand' },
+  { key: 'bankHolidaySurge', label: 'UK Bank Holiday Surge', description: 'Statutory UK bank holiday & long-weekend VFR leisure demand' },
+  { key: 'schoolHolidayWindow', label: 'School Holiday Leisure', description: 'Half-term, Easter, summer & festive holiday touring uplift' },
+  { key: 'specialEventNotam', label: 'Airshow / Fly-In & RA(T)', description: 'Major UK airshows, fly-ins & temporary restricted airspace funneling' },
 ];
 
 interface TrainedModelArtifact {
   weights: number[];
   config: TrainingConfig;
   adsbUploadedAtIso: string | null;
+  customEventsStamp: string;
   residualQ05: number;
   residualQ95: number;
   metrics: ModelMetrics;
@@ -98,6 +110,9 @@ function extractFeatureVector(
     isDay: boolean;
     isWeekend: boolean;
     regionPrior: number;
+    isBankHolidayWeekend?: boolean;
+    isSchoolHoliday?: boolean;
+    eventIntensity?: number;
   },
   includeWeekendInteraction: boolean
 ): number[] {
@@ -146,6 +161,10 @@ function extractFeatureVector(
     diurnalVfrSurge * (0.3 + 0.7 * tempComfort) * (0.35 + 0.65 * seasonWarmth) * (0.65 + 0.35 * skyClear);
   const fairWeekendSqueeze = includeWeekendInteraction ? diurnalVfrSurge * isWeekend : 0;
 
+  const bankHolidaySurge = params.isBankHolidayWeekend ? diurnalVfrSurge : 0;
+  const schoolHolidayWindow = params.isSchoolHoliday ? solarPlateau * 0.85 : 0;
+  const specialEventNotam = clamp(params.eventIntensity ?? 0, 0, 1) * (0.3 + 0.7 * solarPlateau);
+
   return [
     1,
     cloudBaseNorm,
@@ -161,19 +180,26 @@ function extractFeatureVector(
     diurnalVfrSurge,
     thermalSoaringSurge,
     fairWeekendSqueeze,
+    bankHolidaySurge,
+    schoolHolidayWindow,
+    specialEventNotam,
   ];
 }
 
 /**
  * Calibrated 5-year historical UK low-altitude (<5000ft) ADS-B target generator
  * grounded in UK CAA/NATS GA activity patterns, meteorological VFR minima,
- * weekend/seasonal curves, and realistic observational variance.
+ * UK bank/school holidays, airshow/RA(T) calendars, and observational variance.
  */
 function simulateCalibratedHistoricalAdsb(rec: RegionalHistoricalHour): number {
   const regionPrior = getRegionBaseWeight(rec.regionKey);
   const isWeekend = rec.dayOfWeek === 0 || rec.dayOfWeek === 6;
+  const cal = getUkCalendarStatus(rec.dateIso, rec.regionKey as UkSector['region']);
+  const eventIntensity = getRegionalEventIntensity(rec.regionKey, rec.dateIso, rec.hourUtc);
   const fv = extractFeatureVector(
     {
+      tempC: rec.tempC,
+      totalCloudPct: rec.totalCloudPct,
       cloudBaseFt: rec.cloudBaseFt,
       lowCloudPct: rec.lowCloudPct,
       visibilityKm: rec.visibilityKm,
@@ -185,12 +211,16 @@ function simulateCalibratedHistoricalAdsb(rec: RegionalHistoricalHour): number {
       isDay: rec.isDay,
       isWeekend,
       regionPrior,
+      isBankHolidayWeekend: cal.isBankHolidayWeekend,
+      isSchoolHoliday: cal.isSchoolHoliday,
+      eventIntensity,
     },
     true
   );
 
   // Underlying physical VFR flight decision gate + regional traffic volume
-  const [, cloudBaseNorm, lowCloudClear, visibilityFactor, windFlyability, dryFactor, daylightBell, wknd, seasonWarmth] = fv;
+  const [, cloudBaseNorm, lowCloudClear, visibilityFactor, windFlyability, dryFactor, solarPlateau, wknd, seasonWarmth] = fv;
+  const [bankHolidaySurge, schoolHolidayWindow, specialEventNotam] = fv.slice(-3);
 
   const vfrGate =
     0.25 +
@@ -201,11 +231,16 @@ function simulateCalibratedHistoricalAdsb(rec: RegionalHistoricalHour): number {
 
   const weatherSuitability = vfrGate * windFlyability * dryFactor;
   const demandMultiplier = (0.55 + 0.45 * regionPrior) * (0.76 + 0.30 * seasonWarmth) * (1 + wknd * 0.42);
-  const diurnalTraffic = 4 + 92 * daylightBell * weatherSuitability * demandMultiplier;
+  const calendarAndEventSurge =
+    11.5 * bankHolidaySurge * weatherSuitability +
+    5.0 * schoolHolidayWindow * weatherSuitability +
+    17.5 * specialEventNotam * (0.45 + 0.55 * weatherSuitability);
+
+  const diurnalTraffic = 4 + 92 * solarPlateau * weatherSuitability * demandMultiplier + calendarAndEventSurge;
 
   // Add slight realistic day-to-day operational noise (fly-ins, NOTAMs, training waves)
   const noiseSeed = deterministicHash(`${rec.regionKey}|${rec.dateIso}|${rec.hourUtc}`);
-  const jitter = (noiseSeed - 0.5) * 8.5 * (0.3 + daylightBell);
+  const jitter = (noiseSeed - 0.5) * 8.5 * (0.3 + solarPlateau);
 
   return Number(clamp(diurnalTraffic + jitter, 1, 99).toFixed(2));
 }
@@ -331,11 +366,15 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
 
   const activeAdsb = getActiveAdsbDataset();
   const activeAdsbStamp = activeAdsb ? `${activeAdsb.datasetName}|${activeAdsb.uploadedAtIso}` : 'simulated';
+  const customEventsStamp = getCustomAirspaceEvents()
+    .map((e) => e.id)
+    .join(',');
 
   if (
     !forceRetrain &&
     cachedModelArtifact &&
     cachedModelArtifact.adsbUploadedAtIso === activeAdsbStamp &&
+    cachedModelArtifact.customEventsStamp === customEventsStamp &&
     cachedModelArtifact.config.trainingYears === effectiveConfig.trainingYears &&
     cachedModelArtifact.config.ridgeAlpha === effectiveConfig.ridgeAlpha &&
     cachedModelArtifact.config.peakSurgeWeight === effectiveConfig.peakSurgeWeight &&
@@ -418,6 +457,8 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
 
     const isWeekend = rec.dayOfWeek === 0 || rec.dayOfWeek === 6;
     const regionPrior = getRegionBaseWeight(rec.regionKey);
+    const cal = getUkCalendarStatus(rec.dateIso, rec.regionKey as UkSector['region']);
+    const eventIntensity = getRegionalEventIntensity(rec.regionKey, rec.dateIso, rec.hourUtc);
     const fv = extractFeatureVector(
       {
         tempC: rec.tempC,
@@ -433,6 +474,9 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
         isDay: rec.isDay,
         isWeekend,
         regionPrior,
+        isBankHolidayWeekend: cal.isBankHolidayWeekend,
+        isSchoolHoliday: cal.isSchoolHoliday,
+        eventIntensity,
       },
       effectiveConfig.includeWeekendInteraction
     );
@@ -664,6 +708,7 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
     weights,
     config: effectiveConfig,
     adsbUploadedAtIso: activeAdsbStamp,
+    customEventsStamp,
     residualQ05,
     residualQ95,
     metrics: {
@@ -720,8 +765,34 @@ function densityLabelForScore(score: number): 'Low' | 'Moderate' | 'High' | 'Sev
   return 'Low';
 }
 
-function buildDrivers(w: HourlyWeatherSnapshot, sector: UkSector, isWeekend: boolean, hourUtc: number): string[] {
+function buildDrivers(
+  w: HourlyWeatherSnapshot,
+  sector: UkSector,
+  isWeekend: boolean,
+  hourUtc: number,
+  sectorCal: ReturnType<typeof getUkCalendarStatus>,
+  activeEvents: AirspaceEventInfo[]
+): string[] {
   const drivers: string[] = [];
+
+  for (const ev of activeEvents) {
+    if (ev.sectorId === sector.id) {
+      drivers.push(
+        `${ev.type}: ${ev.title}${ev.notamRef ? ` (${ev.notamRef})` : ''} — +${ev.congestionDeltaPts} pts local impact`
+      );
+    } else {
+      drivers.push(`Regional ${ev.type}: ${ev.title} corridor spillover`);
+    }
+  }
+
+  if (sectorCal.isBankHoliday && w.isDay) {
+    drivers.push(`${sectorCal.bankHolidayName ?? 'UK Bank Holiday'} — elevated recreational VFR demand`);
+  } else if (sectorCal.isBankHolidayWeekend && w.isDay && w.precipMm < 0.3) {
+    drivers.push('Bank Holiday long-weekend touring & club fly-out surge');
+  } else if (sectorCal.isSchoolHoliday && w.isDay && w.precipMm < 0.3) {
+    drivers.push(`${sectorCal.schoolHolidayName ?? 'School Holiday'} — increased daytime leisure flying`);
+  }
+
   if (w.cloudBaseFt >= 3200) {
     drivers.push(`High cloud base (~${w.cloudBaseFt.toLocaleString()} ft) supports cross-country VFR`);
   } else if (w.cloudBaseFt < 1500) {
@@ -754,7 +825,7 @@ function buildDrivers(w: HourlyWeatherSnapshot, sector: UkSector, isWeekend: boo
     drivers.push('Night period — VFR GA traffic minimal');
   }
 
-  return drivers.slice(0, 3);
+  return drivers.slice(0, 4);
 }
 
 export async function generateNextDayForecast(config?: Partial<TrainingConfig>, forceRetrain = false): Promise<ForecastResponse> {
@@ -764,6 +835,9 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
   ]);
 
   const targetMonth = Number(forecast.targetDateIso.slice(5, 7));
+  const nationalCalendarStatus = getUkCalendarStatus(forecast.targetDateIso);
+  const activeTargetDateEvents = getEventsForDateAndHour({ dateIso: forecast.targetDateIso });
+  const upcomingUkEvents = getUpcomingUkEvents(forecast.targetDateIso, 8);
   const sectorForecasts: Record<string, SectorHourForecast[]> = {};
 
   const bandIds: AltitudeBandId[] = ['all', 'sfc_1500', '1500_3000', '3000_5000'];
@@ -776,11 +850,20 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
 
   for (const sector of UK_SECTORS) {
     const weatherHours = forecast.bySector[sector.id];
+    const sectorCal = getUkCalendarStatus(forecast.targetDateIso, sector.region);
     const hourEntries: SectorHourForecast[] = [];
 
     for (let h = 0; h < 24; h++) {
       const w = weatherHours[h];
       const regionPrior = getRegionBaseWeight(sector.region);
+      const eventIntensity = getRegionalEventIntensity(sector.region, forecast.targetDateIso, h);
+      const activeEvents = getEventsForDateAndHour({
+        dateIso: forecast.targetDateIso,
+        hourUtc: h,
+        region: sector.region,
+        sectorId: sector.id,
+      });
+
       const fv = extractFeatureVector(
         {
           tempC: w.tempC,
@@ -796,14 +879,21 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
           isDay: w.isDay,
           isWeekend: forecast.isWeekend,
           regionPrior,
+          isBankHolidayWeekend: sectorCal.isBankHolidayWeekend,
+          isSchoolHoliday: sectorCal.isSchoolHoliday,
+          eventIntensity,
         },
         model.config.includeWeekendInteraction
       );
 
-      // Base regression score calibrated by sector-specific local traffic & chokepoint compression
+      // Base regression score calibrated by sector-specific local traffic, chokepoint compression & direct NOTAM/event surge
       const rawPred = dot(model.weights, fv);
       const sectorMultiplier = 0.62 + 0.48 * sector.baseTrafficWeight + 0.16 * sector.tmaPinchFactor;
-      const allScore = Math.round(clamp(rawPred * sectorMultiplier, 1, 99));
+      const directEventDelta = activeEvents
+        .filter((ev) => ev.sectorId === sector.id)
+        .reduce((maxD, ev) => Math.max(maxD, ev.congestionDeltaPts * 0.55), 0);
+      const weatherGate = w.precipMm >= 2.0 ? 0.45 : 1.0;
+      const allScore = Math.round(clamp(rawPred * sectorMultiplier + directEventDelta * weatherGate, 1, 99));
 
       // Altitude Band Splits driven by physical aviation mechanics:
       // 1) SFC - 1,500 ft: heavy around GA airfields (circuits, microlights, approach/departure)
@@ -874,7 +964,8 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
         hourUtc: h,
         flightCategory: classifyFlightCategory(w),
         weather: w,
-        topDrivers: buildDrivers(w, sector, forecast.isWeekend, h),
+        topDrivers: buildDrivers(w, sector, forecast.isWeekend, h, sectorCal, activeEvents),
+        activeEvents,
         bands,
       });
     }
@@ -935,6 +1026,9 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
     targetDateIso: forecast.targetDateIso,
     targetDayName: forecast.dayName,
     isTargetWeekend: forecast.isWeekend,
+    calendarStatus: nationalCalendarStatus,
+    activeTargetDateEvents,
+    upcomingUkEvents,
     generatedAtIso: new Date().toISOString(),
     forecastWeatherSource: forecast.source,
     sectors: UK_SECTORS,
