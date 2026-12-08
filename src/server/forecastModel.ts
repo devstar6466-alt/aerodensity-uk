@@ -883,19 +883,23 @@ export async function findHistoricalAnalogs(sectorId: string, hourUtc: number): 
   const targetDow = targetDateObj.getUTCDay();
   const targetMonth = targetDateObj.getUTCMonth() + 1;
 
-  const synopticHours = [6, 10, 14, 18];
-  const nearestSynoptic = synopticHours.reduce((best, h) =>
-    Math.abs(h - safeHour) < Math.abs(best - safeHour) ? h : best
-  );
+  const regionRecords = archive.records.filter((r) => r.regionKey === sector.region);
+  const availableHours = Array.from(new Set(regionRecords.map((r) => r.hourUtc)));
+  const nearestSynoptic =
+    availableHours.length > 0
+      ? availableHours.reduce((best, h) =>
+          Math.abs(h - safeHour) < Math.abs(best - safeHour) ? h : best
+        )
+      : safeHour;
 
   // Prefer 2021-2025 baseline years for clean historical analog comparison
-  const regionalHistory = archive.records.filter(
-    (r) => r.regionKey === sector.region && r.hourUtc === nearestSynoptic && r.dateIso < '2026-01-01'
+  const regionalHistory = regionRecords.filter(
+    (r) => r.hourUtc === nearestSynoptic && r.dateIso < '2026-01-01'
   );
   const pool =
     regionalHistory.length > 0
       ? regionalHistory
-      : archive.records.filter((r) => r.regionKey === sector.region && r.hourUtc === nearestSynoptic);
+      : regionRecords.filter((r) => r.hourUtc === nearestSynoptic);
 
   const sectorMultiplier = 0.62 + 0.48 * sector.baseTrafficWeight + 0.16 * sector.tmaPinchFactor;
   const countFactor = (24 / 100) * (0.6 + sector.baseTrafficWeight * 0.6);
