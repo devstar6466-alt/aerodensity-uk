@@ -1,7 +1,9 @@
-import { Crosshair, Eye, Layers, Wind } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Crosshair, Eye, History, Layers, Wind } from 'lucide-react';
 import {
   ALTITUDE_BANDS,
   type AltitudeBandId,
+  type HistoricalAnalogSummary,
   type SectorHourForecast,
   type UkSector,
 } from '../shared/ukAirspace';
@@ -45,6 +47,34 @@ export function LeftBriefingPanel({
   const current = hourlySeries[selectedHourUtc];
   const bandData = current?.bands[altitudeBand];
   const catStyle = current ? flightCategoryStyle(current.flightCategory) : null;
+
+  const [analogs, setAnalogs] = useState<HistoricalAnalogSummary | null>(null);
+  const [analogsLoading, setAnalogsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!sector?.id) return;
+    const controller = new AbortController();
+    setAnalogsLoading(true);
+    fetch(`/api/analogs?sectorId=${encodeURIComponent(sector.id)}&hourUtc=${selectedHourUtc}`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? (res.json() as Promise<HistoricalAnalogSummary>) : null))
+      .then((payload) => {
+        if (payload && !controller.signal.aborted) {
+          setAnalogs(payload);
+        }
+      })
+      .catch(() => {
+        // Ignore aborted requests during rapid timeline scrubbing
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setAnalogsLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [sector?.id, selectedHourUtc]);
 
   return (
     <aside className="w-full lg:w-[356px] shrink-0 bg-[#0B0F17] border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col overflow-y-auto">
@@ -256,6 +286,49 @@ export function LeftBriefingPanel({
                   {current.weather.lowCloudPct}% · {current.weather.precipMm.toFixed(1)} mm/h
                 </span>
               </div>
+            </div>
+
+            {/* 5-Year Historical Weather-vs-ADS-B Analogs */}
+            <div className="p-3 bg-[#0E131D] border border-slate-800 rounded space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>5-Year Historical Analogs</span>
+                </span>
+                {analogs && analogs.matchCount > 0 && (
+                  <span className="font-mono-tabular text-[11px] text-slate-400">
+                    {analogs.minCongestion}–{analogs.maxCongestion}/100 range
+                  </span>
+                )}
+              </div>
+
+              {analogsLoading && !analogs ? (
+                <div className="h-10 bg-slate-800/40 rounded animate-pulse" />
+              ) : analogs ? (
+                <>
+                  <p className="text-xs text-slate-200 leading-relaxed">{analogs.summaryText}</p>
+                  {analogs.topAnalogs.length > 0 && (
+                    <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
+                      {analogs.topAnalogs.map((ex) => (
+                        <div
+                          key={ex.dateIso}
+                          className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-400"
+                        >
+                          <span>{ex.dateIso}</span>
+                          <span>
+                            {ex.cloudBaseFt.toLocaleString()} ft · {ex.gustKt} kt
+                          </span>
+                          <span className={`font-semibold ${scoreToTextClass(ex.congestionScore)}`}>
+                            {ex.congestionScore}/100
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-slate-500">Historical analogs unavailable.</p>
+              )}
             </div>
 
             {/* Sector 24h Mini Bar Profile */}

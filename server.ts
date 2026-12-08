@@ -8,7 +8,7 @@ import {
   generateSampleEmpiricalAdsbCsv,
   ingestAdsbDataset,
 } from './src/server/adsbIngestion.ts';
-import { generateNextDayForecast, trainOrGetModel } from './src/server/forecastModel.ts';
+import { findHistoricalAnalogs, generateNextDayForecast, trainOrGetModel } from './src/server/forecastModel.ts';
 import { getHistorical5YrWeather } from './src/server/weatherService.ts';
 import { buildProjectZipBuffer } from './src/server/zipExport.ts';
 
@@ -47,6 +47,21 @@ async function startServer() {
       console.error('Failed to generate forecast:', error);
       res.status(500).json({
         error: 'Failed to generate next-day UK congestion forecast.',
+      });
+    }
+  });
+
+  app.get('/api/analogs', async (req, res) => {
+    try {
+      const sectorId = typeof req.query.sectorId === 'string' ? req.query.sectorId : 'egtb';
+      const hourRaw = typeof req.query.hourUtc === 'string' ? Number(req.query.hourUtc) : 12;
+      const hourUtc = Number.isFinite(hourRaw) ? hourRaw : 12;
+      const summary = await findHistoricalAnalogs(sectorId, hourUtc);
+      res.json(summary);
+    } catch (error) {
+      console.error('Failed to compute historical analogs:', error);
+      res.status(500).json({
+        error: 'Failed to compute 5-year historical analogs.',
       });
     }
   });

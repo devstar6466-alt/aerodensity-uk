@@ -5,6 +5,8 @@ import type {
   FeatureWeightInfo,
   FlightCategory,
   ForecastResponse,
+  HistoricalAnalogExample,
+  HistoricalAnalogSummary,
   HistoricalScatterPoint,
   HourlyUkSummary,
   HourlyWeatherSnapshot,
@@ -844,5 +846,161 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
     hourlyUkSummary,
     sectorForecasts,
     modelMetrics: model.metrics,
+  };
+}
+
+function classifyHistoricalFlightCategory(rec: RegionalHistoricalHour): FlightCategory {
+  return classifyFlightCategory({
+    tempC: rec.tempC,
+    dewPointC: rec.dewPointC,
+    cloudBaseFt: rec.cloudBaseFt,
+    lowCloudPct: rec.lowCloudPct,
+    totalCloudPct: rec.totalCloudPct,
+    visibilityKm: rec.visibilityKm,
+    windKt: rec.windKt,
+    gustKt: rec.gustKt,
+    precipMm: rec.precipMm,
+    isDay: rec.isDay,
+  });
+}
+
+/**
+ * Finds the closest historical meteorological analogs from the 5-year UK archive
+ * for a given sector and tomorrow's forecast hour.
+ */
+export async function findHistoricalAnalogs(sectorId: string, hourUtc: number): Promise<HistoricalAnalogSummary> {
+  const sector = UK_SECTORS.find((s) => s.id === sectorId) ?? UK_SECTORS[0];
+  const safeHour = Math.round(clamp(hourUtc, 0, 23));
+
+  const [archive, forecast] = await Promise.all([
+    getHistorical5YrWeather(),
+    getTomorrowUkForecast(UK_SECTORS),
+  ]);
+
+  const targetWeather = forecast.bySector[sector.id]?.[safeHour] ?? forecast.bySector[sector.id]?.[12];
+  const targetCat = classifyFlightCategory(targetWeather);
+  const targetDateObj = new Date(`${forecast.targetDateIso}T00:00:00Z`);
+  const targetDow = targetDateObj.getUTCDay();
+  const targetMonth = targetDateObj.getUTCMonth() + 1;
+
+  const synopticHours = [6, 10, 14, 18];
+  const nearestSynoptic = synopticHours.reduce((best, h) =>
+    Math.abs(h - safeHour) < Math.abs(best - safeHour) ? h : best
+  );
+
+  // Prefer 2021-2025 baseline years for clean historical analog comparison
+  const regionalHistory = archive.records.filter(
+    (r) => r.regionKey === sector.region && r.hourUtc === nearestSynoptic && r.dateIso < '2026-01-01'
+  );
+  const pool =
+    regionalHistory.length > 0
+      ? regionalHistory
+      : archive.records.filter((r) => r.regionKey === sector.region && r.hourUtc === nearestSynoptic);
+
+  const sectorMultiplier = 0.62 + 0.48 * sector.baseTrafficWeight + 0.16 * sector.tmaPinchFactor;
+  const countFactor = (24 / 100) * (0.6 + sector.baseTrafficWeight * 0.6);
+
+  // Filter by day-type (exact day of week if enough matches, otherwise weekend vs weekday)
+  const exactDowMatches = pool.filter(
+    (r) => r.dayOfWeek === targetDow && classifyHistoricalFlightCategory(r) === targetCat
+  );
+  const weekendMatches = pool.filter((r) => {
+    const isWknd = r.dayOfWeek === 0 || r.dayOfWeek === 6;
+    return isWknd === forecast.isWeekend && classifyHistoricalFlightCategory(r) === targetCat;
+  });
+
+  const useExactDow = exactDowMatches.length >= 6;
+  const candidateRecords =
+    useExactDow
+      ? exactDowMatches
+      : weekendMatches.length >= 4
+      ? weekendMatches
+      : pool.filter((r) => (r.dayOfWeek === 0 || r.dayOfWeek === 6) === forecast.isWeekend);
+
+  const dayTypeLabel = useExactDow
+    ? `${forecast.dayName}s`
+    : forecast.isWeekend
+    ? 'Weekends'
+    : 'Weekdays';
+
+  // Score meteorological similarity (lower distance = closer weather analog)
+  const scored = candidateRecords
+    .map((rec) => {
+      const cbDiff = Math.abs(rec.cloudBaseFt - targetWeather.cloudBaseFt) / 2200;
+      const gustDiff = Math.abs(rec.gustKt - targetWeather.gustKt) / 10;
+      const visDiff = Math.abs(rec.visibilityKm - targetWeather.visibilityKm) / 12;
+      const precipDiff = Math.abs(rec.precipMm - targetWeather.precipMm) / 1.5;
+      const monthRaw = Math.abs(rec.month - targetMonth);
+      const monthDist = Math.min(monthRaw, 12 - monthRaw) / 6;
+      const distance = cbDiff * 1.3 + gustDiff * 1.1 + visDiff * 0.7 + precipDiff * 1.2 + monthDist * 0.6;
+
+      const empirical = lookupEmpiricalAdsbTarget(rec);
+      const regionalScore = empirical ?? simulateCalibratedHistoricalAdsb(rec);
+      const sectorScore = Math.round(clamp(regionalScore * sectorMultiplier, 1, 99));
+      const projectedAircraft = Math.max(0, Math.round(sectorScore * countFactor));
+
+      return {
+        rec,
+        distance,
+        example: {
+          dateIso: rec.dateIso,
+          congestionScore: sectorScore,
+          projectedAircraft,
+          cloudBaseFt: rec.cloudBaseFt,
+          gustKt: Math.round(rec.gustKt),
+          targetSource: (empirical !== null ? 'empirical' : 'simulated') as 'empirical' | 'simulated',
+        } satisfies HistoricalAnalogExample,
+      };
+    })
+    .sort((a, b) => a.distance - b.distance);
+
+  // Deduplicate by dateIso and take the top 18 closest analog days
+  const seenDates = new Set<string>();
+  const selected: HistoricalAnalogExample[] = [];
+  for (const item of scored) {
+    if (seenDates.has(item.rec.dateIso)) continue;
+    seenDates.add(item.rec.dateIso);
+    selected.push(item.example);
+    if (selected.length >= 18) break;
+  }
+
+  const matchCount = selected.length;
+  const meanCongestion =
+    matchCount > 0
+      ? Math.round(selected.reduce((sum, a) => sum + a.congestionScore, 0) / matchCount)
+      : 0;
+  const minCongestion = matchCount > 0 ? Math.min(...selected.map((a) => a.congestionScore)) : 0;
+  const maxCongestion = matchCount > 0 ? Math.max(...selected.map((a) => a.congestionScore)) : 0;
+  const meanAircraft =
+    matchCount > 0
+      ? Math.round(selected.reduce((sum, a) => sum + a.projectedAircraft, 0) / matchCount)
+      : 0;
+
+  const years = selected.map((a) => Number(a.dateIso.slice(0, 4))).filter((y) => Number.isFinite(y));
+  const minYear = years.length > 0 ? Math.min(...years) : Number(archive.startDate.slice(0, 4));
+  const maxYear = years.length > 0 ? Math.max(...years) : 2025;
+  const yearSpanLabel = minYear === maxYear ? `${minYear}` : `${minYear}–${maxYear}`;
+
+  const summaryText =
+    matchCount > 0
+      ? `On ${matchCount} similar ${targetCat} ${dayTypeLabel} in ${yearSpanLabel}, ${sector.name} averaged ${meanCongestion}/100 (${meanAircraft} ac/25nm).`
+      : `No close ${targetCat} ${dayTypeLabel.toLowerCase()} analogs found in archive for ${sector.name}.`;
+
+  return {
+    sectorId: sector.id,
+    icaoOrCode: sector.icaoOrCode,
+    sectorName: sector.name,
+    region: sector.region,
+    hourUtc: safeHour,
+    flightCategory: targetCat,
+    dayTypeLabel,
+    yearSpanLabel,
+    matchCount,
+    meanCongestion,
+    minCongestion,
+    maxCongestion,
+    meanAircraft,
+    summaryText,
+    topAnalogs: selected.slice(0, 3),
   };
 }

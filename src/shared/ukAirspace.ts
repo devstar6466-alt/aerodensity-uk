@@ -693,3 +693,30 @@ export interface TrainingConfig {
   ridgeAlpha: number;
   includeWeekendInteraction: boolean;
 }
+
+export interface HistoricalAnalogExample {
+  dateIso: string;
+  congestionScore: number;
+  projectedAircraft: number;
+  cloudBaseFt: number;
+  gustKt: number;
+  targetSource: 'empirical' | 'simulated';
+}
+
+export interface HistoricalAnalogSummary {
+  sectorId: string;
+  icaoOrCode: string;
+  sectorName: string;
+  region: string;
+  hourUtc: number;
+  flightCategory: FlightCategory;
+  dayTypeLabel: string;
+  yearSpanLabel: string;
+  matchCount: number;
+  meanCongestion: number;
+  minCongestion: number;
+  maxCongestion: number;
+  meanAircraft: number;
+  summaryText: string;
+  topAnalogs: HistoricalAnalogExample[];
+}
