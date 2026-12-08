@@ -15,6 +15,10 @@ import type {
 } from '../shared/ukAirspace.ts';
 import { UK_SECTORS } from '../shared/ukAirspace.ts';
 import {
+  getEmpiricalAdsbStatus,
+  getEmpiricalAdsbTarget,
+} from './adsbService.ts';
+import {
   getHistorical5YrWeather,
   getRegionBaseWeight,
   getTomorrowUkForecast,
@@ -306,6 +310,8 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
   // Climatology baseline lookup from training data: region|month|isWeekend
   const climBuckets = new Map<string, { sum: number; count: number }>();
   let trainYSum = 0;
+  let empiricalSamplesMatched = 0;
+  const empiricalStatus = getEmpiricalAdsbStatus();
 
   // Sort chronologically for clean date tracking
   const sorted = [...archive.records].sort((a, b) =>
@@ -335,7 +341,11 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
       },
       effectiveConfig.includeWeekendInteraction
     );
-    const target = simulateCalibratedHistoricalAdsb(rec);
+    const empiricalTarget = getEmpiricalAdsbTarget(rec.regionKey, rec.dateIso, rec.hourUtc);
+    if (empiricalTarget !== undefined) {
+      empiricalSamplesMatched += 1;
+    }
+    const target = empiricalTarget ?? simulateCalibratedHistoricalAdsb(rec);
 
     if (!isVal) {
       trainX.push(fv);
@@ -487,6 +497,14 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
     }))
     .sort((a, b) => b.importancePct - a.importancePct);
 
+  const totalUsedSamples = trainX.length + valX.length;
+  const trafficSource: ModelMetrics['trafficSource'] =
+    empiricalSamplesMatched === 0
+      ? 'calibrated-baseline'
+      : empiricalSamplesMatched >= totalUsedSamples * 0.9
+        ? 'empirical-adsb'
+        : 'hybrid-adsb';
+
   const artifact: TrainedModelArtifact = {
     weights,
     config: effectiveConfig,
@@ -511,6 +529,9 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
       validationDateStart: valDateStart || validationSplitDate,
       validationDateEnd: valDateEnd || archive.endDate,
       weatherSource: archive.source,
+      trafficSource,
+      empiricalSamplesMatched,
+      empiricalFileName: empiricalStatus.fileName,
       trainedAtIso: new Date().toISOString(),
       featureWeights,
       validationCurve,

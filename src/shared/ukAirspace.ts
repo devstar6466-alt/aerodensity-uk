@@ -640,6 +640,9 @@ export interface ModelMetrics {
   validationDateStart: string;
   validationDateEnd: string;
   weatherSource: 'open-meteo-live' | 'calibrated-fallback';
+  trafficSource: 'calibrated-baseline' | 'empirical-adsb' | 'hybrid-adsb';
+  empiricalSamplesMatched: number;
+  empiricalFileName?: string;
   trainedAtIso: string;
   featureWeights: FeatureWeightInfo[];
   validationCurve: ValidationCurvePoint[];

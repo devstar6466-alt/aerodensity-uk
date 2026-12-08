@@ -30,7 +30,8 @@ Currently, the model evaluates **$R^2$**, **MAE**, and **RMSE** across all hours
     2. **Peak-Weighted Training / Asymmetric Loss:** Up-weight high-traffic daytime observations (`actual ≥ 52`) during regression fitting so the model prioritizes catching dangerous surges.
     3. **Non-Linear / Tree-Based Model (e.g., Gradient Boosted Trees or Small MLP):** Capture threshold effects (like VFR cloud-base gates and gust cutoffs) that a single linear layer misses.
     4. **Probability / Threshold Calibration:** Tune the alert threshold or add a dedicated surge classifier alongside the `0–100` score.
-- [ ] **Real / Uploadable Historical ADS-B Ingestion:** Allow importing aggregated UK ADS-B / OpenSky / CAA airfield movement CSV/JSON datasets (keeping `simulateCalibratedHistoricalAdsb()` as a fallback) so 2026 validation reflects real empirical traffic rather than synthetic targets.
+- [x] **Real / Uploadable Historical ADS-B Ingestion:** Added `src/server/adsbService.ts`, `POST /api/adsb/upload`, `POST /api/adsb/reset`, and CSV/JSON dataset upload + template download in `ModelTrainingView.tsx` (automatically falling back to `simulateCalibratedHistoricalAdsb()` for unmatched hours).
+- [ ] **UK Bank Holidays, Airshows & NOTAM Events (#10):** Add calendar flags for UK bank holidays, airshows (Duxford, RIAT, Goodwood), and active NOTAMs/restrictions to `extractFeatureVector()` and `LeftBriefingPanel.tsx`.
 - [ ] **Prediction Uncertainty Bands:** Compute 90% confidence intervals on sector aircraft counts (e.g., `16 ac/25nm (12–21)`) using residual quantiles from the 2026 holdout set.
 
 ### B. Operational & Defence / GA User Value

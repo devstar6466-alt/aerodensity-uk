@@ -97,6 +97,7 @@ All notable changes made by team members are recorded here in reverse chronologi
 
 | Date (UTC) | Author | Area / Scope | Summary of Changes |
 | :--- | :--- | :--- | :--- |
+| 2026-12-08 | `@devstar6466-alt` (with Antigravity) | Data & ADS-B (#2, #10) | Added empirical UK ADS-B CSV/JSON ingestion (`src/server/adsbService.ts`, `/api/adsb/upload`, `/api/adsb/reset`, and upload/template UI in `ModelTrainingView.tsx`) on branch `feat/issue-2-adsb-ingestion`; added GitHub Issue #10 for UK bank holidays, airshows, and NOTAMs. |
 | 2026-12-08 | `@devstar6466-alt` (with Antigravity) | Roadmap / Model | Recorded **Hotspot Surge Recall (`≥52`, `≥76`)** as a priority optimization target with 4 modeling options in `IMPROVEMENTS.md` and GitHub Issue #9. |
 | 2026-12-08 | `@devstar6466-alt` (with Antigravity) | Model & Validation (#1) | Replaced flat 80/20 split with explicit pre-2026 training / `2026` holdout validation (`forecastModel.ts`, `ModelTrainingView.tsx`), updated lookback slider to `1–4 Prior Years`, and added Daytime MAE/RMSE (`08–18 UTC`), Hotspot Recall/Precision (`≥52`, `≥76`), Climatology Skill Score, and Spearman Rank $\rho$. |
 | 2026-12-08 | `@devstar6466-alt` (with Antigravity) | Documentation | Added `IMPROVEMENTS.md` with the prioritized improvement roadmap, `2026` validation split plan, and proposed model evaluation metrics; linked it from `README.md`. |

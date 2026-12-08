@@ -1,14 +1,33 @@
-import { useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Download, RefreshCw, RotateCcw, Upload } from 'lucide-react';
 import type { ModelMetrics, TrainingConfig } from '../shared/ukAirspace';
 
 interface ModelTrainingViewProps {
   metrics: ModelMetrics;
   isTraining: boolean;
   onRetrain: (config: TrainingConfig) => void;
+  onUploadAdsb: (file: File) => void;
+  onResetAdsb: () => void;
 }
 
-export function ModelTrainingView({ metrics, isTraining, onRetrain }: ModelTrainingViewProps) {
+const SAMPLE_ADSB_CSV = [
+  'regionKey,dateIso,hourUtc,congestionScore,aircraftCount',
+  'South East & London,2026-06-06,12,78,20',
+  'South East & London,2026-06-06,15,82,21',
+  'Midlands & East,2026-06-06,12,69,17',
+  'South & South West,2026-06-06,12,64,15',
+  'North & Wales,2026-06-06,12,55,13',
+  'Scotland,2026-06-06,12,41,10',
+].join('\n');
+
+export function ModelTrainingView({
+  metrics,
+  isTraining,
+  onRetrain,
+  onUploadAdsb,
+  onResetAdsb,
+}: ModelTrainingViewProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [trainingYears, setTrainingYears] = useState(metrics.trainingYears);
   const [ridgeAlpha, setRidgeAlpha] = useState(metrics.ridgeAlpha);
   const [includeWeekendInteraction, setIncludeWeekendInteraction] = useState(metrics.includeWeekendInteraction);
@@ -203,6 +222,95 @@ export function ModelTrainingView({ metrics, isTraining, onRetrain }: ModelTrain
               <RefreshCw className={`w-4 h-4 ${isTraining ? 'animate-spin' : ''}`} />
               <span>{isTraining ? 'Training on Archive...' : 'Train & Update Forecast'}</span>
             </button>
+
+            {/* Empirical ADS-B Dataset Ingestion */}
+            <div className="pt-4 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-200">Historical ADS-B Target Data</span>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border ${
+                    metrics.trafficSource === 'calibrated-baseline'
+                      ? 'bg-[#0E131D] border-slate-700 text-slate-300'
+                      : 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                  }`}
+                >
+                  {metrics.trafficSource === 'calibrated-baseline'
+                    ? 'Calibrated Baseline'
+                    : metrics.trafficSource === 'empirical-adsb'
+                      ? 'Empirical ADS-B'
+                      : 'Hybrid ADS-B'}
+                </span>
+              </div>
+
+              {metrics.empiricalSamplesMatched > 0 ? (
+                <div className="text-[11px] font-mono-tabular text-emerald-300/90">
+                  Matched {metrics.empiricalSamplesMatched.toLocaleString()} records from{' '}
+                  {metrics.empiricalFileName ?? 'upload'}
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-400 leading-relaxed">
+                  Upload a CSV or JSON file with <code className="text-slate-300">regionKey</code> (or ICAO),{' '}
+                  <code className="text-slate-300">dateIso</code>, <code className="text-slate-300">hourUtc</code>, and{' '}
+                  <code className="text-slate-300">congestionScore</code> or{' '}
+                  <code className="text-slate-300">aircraftCount</code>.
+                </div>
+              )}
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.json,text/csv,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadAdsb(file);
+                  e.target.value = '';
+                }}
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isTraining}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex-1 py-1.5 px-3 rounded border border-slate-700 bg-[#0E131D] hover:border-cyan-500 text-xs text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload CSV / JSON</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([SAMPLE_ADSB_CSV], { type: 'text/csv;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'sample-uk-adsb.csv';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="py-1.5 px-2.5 rounded border border-slate-800 bg-[#0E131D] hover:border-slate-600 text-xs text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 transition-colors"
+                  title="Download sample CSV template"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Template</span>
+                </button>
+
+                {metrics.empiricalSamplesMatched > 0 && (
+                  <button
+                    type="button"
+                    disabled={isTraining}
+                    onClick={onResetAdsb}
+                    className="py-1.5 px-2.5 rounded border border-slate-800 bg-[#0E131D] hover:border-red-500/60 text-xs text-slate-400 hover:text-red-300 inline-flex items-center gap-1 transition-colors"
+                    title="Revert to calibrated baseline"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Right: 12-Month Empirical vs Model Predicted Curve */}

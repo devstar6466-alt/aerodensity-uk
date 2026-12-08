@@ -76,6 +76,46 @@ export default function App() {
     }
   }, []);
 
+  const handleUploadAdsb = useCallback(async (file: File) => {
+    setIsTraining(true);
+    setError(null);
+    try {
+      const content = await file.text();
+      const format = file.name.toLowerCase().endsWith('.json') ? 'json' : 'csv';
+      const res = await fetch('/api/adsb/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format, content, fileName: file.name }),
+      });
+      const payload = (await res.json()) as ForecastResponse & { error?: string };
+      if (!res.ok) {
+        throw new Error(payload.error || `ADS-B upload failed (${res.status})`);
+      }
+      setData(payload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to ingest ADS-B dataset.');
+    } finally {
+      setIsTraining(false);
+    }
+  }, []);
+
+  const handleResetAdsb = useCallback(async () => {
+    setIsTraining(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/adsb/reset', { method: 'POST' });
+      if (!res.ok) {
+        throw new Error(`Reset failed (${res.status})`);
+      }
+      const payload = (await res.json()) as ForecastResponse;
+      setData(payload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset ADS-B dataset.');
+    } finally {
+      setIsTraining(false);
+    }
+  }, []);
+
   const handleInspectSectorOnMap = useCallback((sectorId: string) => {
     setSelectedSectorId(sectorId);
     setActiveTab('map');
@@ -256,6 +296,8 @@ export default function App() {
               metrics={data.modelMetrics}
               isTraining={isTraining}
               onRetrain={(cfg) => void handleRetrain(cfg)}
+              onUploadAdsb={(file) => void handleUploadAdsb(file)}
+              onResetAdsb={() => void handleResetAdsb()}
             />
           )}
         </>

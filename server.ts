@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resetEmpiricalAdsb, uploadEmpiricalAdsb } from './src/server/adsbService.ts';
 import { generateNextDayForecast, trainOrGetModel } from './src/server/forecastModel.ts';
 import { buildProjectZipBuffer } from './src/server/zipExport.ts';
 
@@ -13,7 +14,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -62,6 +63,34 @@ async function startServer() {
       res.status(500).json({
         error: 'Model training failed. Please check server logs.',
       });
+    }
+  });
+
+  app.post('/api/adsb/upload', async (req, res) => {
+    try {
+      const { format, content, fileName } = req.body ?? {};
+      if ((format !== 'csv' && format !== 'json') || typeof content !== 'string' || !content.trim()) {
+        res.status(400).json({ error: 'Provide format ("csv" or "json") and non-empty content.' });
+        return;
+      }
+      uploadEmpiricalAdsb({ format, content, fileName: typeof fileName === 'string' ? fileName : undefined });
+      const payload = await generateNextDayForecast(undefined, true);
+      res.json(payload);
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Failed to parse empirical ADS-B dataset.',
+      });
+    }
+  });
+
+  app.post('/api/adsb/reset', async (_req, res) => {
+    try {
+      resetEmpiricalAdsb();
+      const payload = await generateNextDayForecast(undefined, true);
+      res.json(payload);
+    } catch (error) {
+      console.error('Failed to reset ADS-B dataset:', error);
+      res.status(500).json({ error: 'Failed to reset to calibrated ADS-B baseline.' });
     }
   });
 
