@@ -9,6 +9,7 @@ import {
   ingestAdsbDataset,
 } from './src/server/adsbIngestion.ts';
 import { findHistoricalAnalogs, generateNextDayForecast, trainOrGetModel } from './src/server/forecastModel.ts';
+import { addOperatorNotam, getEventsForDate } from './src/server/ukEventsService.ts';
 import { getHistorical5YrWeather } from './src/server/weatherService.ts';
 import { buildProjectZipBuffer } from './src/server/zipExport.ts';
 
@@ -63,6 +64,44 @@ async function startServer() {
       res.status(500).json({
         error: 'Failed to compute 5-year historical analogs.',
       });
+    }
+  });
+
+  app.get('/api/events', async (req, res) => {
+    try {
+      const dateIso =
+        typeof req.query.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.dateIso)
+          ? req.query.dateIso
+          : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const sectorId = typeof req.query.sectorId === 'string' ? req.query.sectorId : undefined;
+      const events = await getEventsForDate(dateIso, undefined, sectorId);
+      res.json({ dateIso, events });
+    } catch (error) {
+      console.error('Failed to fetch UK airspace events:', error);
+      res.status(500).json({ error: 'Failed to fetch UK airspace events & NOTAMs.' });
+    }
+  });
+
+  app.post('/api/notams', (req, res) => {
+    try {
+      const { title, startDateIso, endDateIso, sectorIds, kind, congestionDelta, advisoryNote } = req.body ?? {};
+      if (typeof title !== 'string' || !title.trim() || typeof startDateIso !== 'string' || typeof endDateIso !== 'string') {
+        res.status(400).json({ error: 'title, startDateIso, and endDateIso are required.' });
+        return;
+      }
+      const created = addOperatorNotam({
+        title,
+        startDateIso,
+        endDateIso,
+        sectorIds: Array.isArray(sectorIds) ? sectorIds.filter((x): x is string => typeof x === 'string') : undefined,
+        kind: kind === 'notam-surge' ? 'notam-surge' : 'notam-rat',
+        congestionDelta: typeof congestionDelta === 'number' ? congestionDelta : undefined,
+        advisoryNote: typeof advisoryNote === 'string' ? advisoryNote : undefined,
+      });
+      res.status(201).json(created);
+    } catch (error) {
+      console.error('Failed to add NOTAM:', error);
+      res.status(500).json({ error: 'Unable to register NOTAM.' });
     }
   });
 

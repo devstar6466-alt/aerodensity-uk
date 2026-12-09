@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Crosshair, Eye, History, Layers, Wind } from 'lucide-react';
+import { CalendarClock, Crosshair, Eye, History, Layers, Wind } from 'lucide-react';
 import {
   ALTITUDE_BANDS,
   type AltitudeBandId,
@@ -50,6 +50,22 @@ export function LeftBriefingPanel({
 
   const [analogs, setAnalogs] = useState<HistoricalAnalogSummary | null>(null);
   const [analogsLoading, setAnalogsLoading] = useState(false);
+
+  const [ukEvents, setUkEvents] = useState<
+    Array<{ id: string; kind: string; title: string; congestionDelta: number; advisoryNote: string }>
+  >([]);
+
+  useEffect(() => {
+    if (!sector?.id) return;
+    const controller = new AbortController();
+    fetch(`/api/events?sectorId=${encodeURIComponent(sector.id)}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { events?: typeof ukEvents } | null) => {
+        if (data?.events) setUkEvents(data.events);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [sector?.id]);
 
   useEffect(() => {
     if (!sector?.id) return;
@@ -381,6 +397,27 @@ export function LeftBriefingPanel({
                 {sector.runwayOrAirspaceNote}
               </p>
             </div>
+
+            {/* Active UK Bank Holidays, Airshows & NOTAMs */}
+            {ukEvents.length > 0 && (
+              <div className="bg-amber-950/20 border border-amber-500/30 rounded-md p-2.5 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-300 uppercase tracking-wider font-medium">
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  <span>Active Holidays, Airshows & NOTAMs</span>
+                </div>
+                <ul className="space-y-1 text-[11px] text-slate-300">
+                  {ukEvents.map((ev) => (
+                    <li key={ev.id} className="leading-snug">
+                      <span className="font-medium text-amber-200">{ev.title}</span>{' '}
+                      <span className="font-mono text-[10px] text-amber-400">
+                        ({ev.congestionDelta >= 0 ? `+${ev.congestionDelta}` : ev.congestionDelta})
+                      </span>
+                      <div className="text-slate-400">{ev.advisoryNote}</div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       )}
