@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Crosshair, Eye, History, Layers, Sparkles, Wind } from 'lucide-react';
+import { Crosshair, Eye, History, Layers, Sparkles, Volume2, VolumeX, Wind } from 'lucide-react';
 import {
   ALTITUDE_BANDS,
   type AltitudeBandId,
@@ -24,6 +24,9 @@ interface LeftBriefingPanelProps {
   showChokepoints: boolean;
   onToggleChokepoints: () => void;
   onCenterSelectedSector: () => void;
+  soundAlertsEnabled?: boolean;
+  onToggleSoundAlerts?: () => void;
+  onTestSoundAlert?: (level: 'high' | 'severe') => void;
 }
 
 export function LeftBriefingPanel({
@@ -41,6 +44,9 @@ export function LeftBriefingPanel({
   showChokepoints,
   onToggleChokepoints,
   onCenterSelectedSector,
+  soundAlertsEnabled = true,
+  onToggleSoundAlerts,
+  onTestSoundAlert,
 }: LeftBriefingPanelProps) {
   const sector = sectors.find((s) => s.id === selectedSectorId) ?? sectors[0];
   const hourlySeries = sectorForecasts[sector?.id ?? ''] ?? [];
@@ -213,6 +219,53 @@ export function LeftBriefingPanel({
             </button>
           </div>
         </div>
+
+        {/* Cockpit Aural Traffic Alerts & Audition */}
+        {onTestSoundAlert && (
+          <div className="pt-2.5 border-t border-slate-800/70">
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                {soundAlertsEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                <span>Cockpit Audio Alerts</span>
+              </div>
+              {onToggleSoundAlerts && (
+                <button
+                  type="button"
+                  onClick={onToggleSoundAlerts}
+                  className={`px-2 py-0.5 text-[11px] font-mono-tabular rounded border transition-colors ${
+                    soundAlertsEnabled
+                      ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300'
+                      : 'bg-[#0E131D] border-slate-800 text-slate-500 hover:text-slate-300'
+                  }`}
+                >
+                  {soundAlertsEnabled ? 'ARMED' : 'MUTED'}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onTestSoundAlert('high')}
+                className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-amber-700/50 bg-amber-950/30 text-amber-200 hover:bg-amber-900/40 hover:border-amber-500/70 transition-colors whitespace-nowrap"
+                title="Play High Congestion (52–75) cockpit advisory chime"
+              >
+                Test Caution (≥52)
+              </button>
+              <button
+                type="button"
+                onClick={() => onTestSoundAlert('severe')}
+                className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-red-800/60 bg-red-950/35 text-red-200 hover:bg-red-900/45 hover:border-red-500/70 transition-colors whitespace-nowrap"
+                title="Play Severe Congestion (≥76) master traffic warning"
+              >
+                Test Warning (≥76)
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Selected Sector VFR Briefing */}

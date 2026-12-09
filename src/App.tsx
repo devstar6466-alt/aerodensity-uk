@@ -1,13 +1,29 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, RefreshCw, Volume2, VolumeX, X } from 'lucide-react';
 import { BottomTrajectoryTray } from './components/BottomTrajectoryTray';
 import { CorridorBreakdownView } from './components/CorridorBreakdownView';
 import { LeftBriefingPanel } from './components/LeftBriefingPanel';
 import { ModelTrainingView } from './components/ModelTrainingView';
 import { UkMapStage } from './components/UkMapStage';
 import type { AltitudeBandId, ForecastResponse, TrainingConfig } from './shared/ukAirspace';
+import {
+  loadSoundAlertsEnabled,
+  playArmedConfirmationChime,
+  playHighCongestionChime,
+  playSevereCongestionWarning,
+  saveSoundAlertsEnabled,
+  severityForScore,
+  severityRank,
+  unlockAudioContext,
+} from './utils/soundAlerts';
 
 type ActiveTab = 'map' | 'corridors' | 'model';
+
+interface ActiveSoundToast {
+  level: 'high' | 'severe';
+  title: string;
+  detail: string;
+}
 
 export default function App() {
   const [data, setData] = useState<ForecastResponse | null>(null);
@@ -25,6 +41,85 @@ export default function App() {
   const [showAirfields, setShowAirfields] = useState(true);
   const [showChokepoints, setShowChokepoints] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
+
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState<boolean>(() => loadSoundAlertsEnabled());
+  const [activeSoundToast, setActiveSoundToast] = useState<ActiveSoundToast | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const prevAlertStateRef = useRef<{
+    initialized: boolean;
+    sectorId: string;
+    altitudeBand: AltitudeBandId;
+    sectorRank: number;
+    ukPeakRank: number;
+  }>({
+    initialized: false,
+    sectorId: '',
+    altitudeBand: 'all',
+    sectorRank: 0,
+    ukPeakRank: 0,
+  });
+
+  const triggerSoundToast = useCallback((toast: ActiveSoundToast) => {
+    setActiveSoundToast(toast);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setActiveSoundToast(null);
+      toastTimerRef.current = null;
+    }, 4200);
+  }, []);
+
+  // Unlock Web Audio context on first user gesture anywhere in the app
+  useEffect(() => {
+    const unlock = () => unlockAudioContext();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  const handleToggleSoundAlerts = useCallback(() => {
+    setSoundAlertsEnabled((prev) => {
+      const next = !prev;
+      saveSoundAlertsEnabled(next);
+      if (next) {
+        playArmedConfirmationChime();
+      } else {
+        setActiveSoundToast(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTestSoundAlert = useCallback(
+    (level: 'high' | 'severe') => {
+      if (!soundAlertsEnabled) {
+        setSoundAlertsEnabled(true);
+        saveSoundAlertsEnabled(true);
+      }
+      const sector = data?.sectors.find((s) => s.id === selectedSectorId) ?? data?.sectors[0];
+      const label = sector ? `${sector.icaoOrCode} · ${sector.name}` : 'UK Airspace';
+      if (level === 'severe') {
+        playSevereCongestionWarning(true);
+        triggerSoundToast({
+          level: 'severe',
+          title: 'MASTER TRAFFIC WARNING (TEST)',
+          detail: `${label} — Severe congestion chime (≥ 76/100 threshold)`,
+        });
+      } else {
+        playHighCongestionChime(true);
+        triggerSoundToast({
+          level: 'high',
+          title: 'TRAFFIC ADVISORY CAUTION (TEST)',
+          detail: `${label} — High congestion chime (52–75/100 threshold)`,
+        });
+      }
+    },
+    [data?.sectors, selectedSectorId, soundAlertsEnabled, triggerSoundToast]
+  );
 
   const loadForecast = useCallback(async () => {
     setLoading(true);
@@ -54,6 +149,82 @@ export default function App() {
     }, 950);
     return () => clearInterval(timer);
   }, [isPlaying]);
+
+  // Monitor selected sector & UK peak threshold escalations for cockpit audio alerts
+  useEffect(() => {
+    if (!data) return;
+    const sector = data.sectors.find((s) => s.id === selectedSectorId) ?? data.sectors[0];
+    if (!sector) return;
+
+    const sectorEntry = data.sectorForecasts[sector.id]?.[selectedHourUtc];
+    const bandForecast = sectorEntry?.bands[altitudeBand];
+    const ukSummary = data.hourlyUkSummary[altitudeBand]?.[selectedHourUtc];
+    if (!bandForecast || !ukSummary) return;
+
+    const nextSectorSev = severityForScore(bandForecast.congestionScore);
+    const nextSectorRank = severityRank(nextSectorSev);
+    const nextUkSev = severityForScore(ukSummary.peakScore);
+    const nextUkRank = severityRank(nextUkSev);
+
+    const prev = prevAlertStateRef.current;
+    prevAlertStateRef.current = {
+      initialized: true,
+      sectorId: sector.id,
+      altitudeBand,
+      sectorRank: nextSectorRank,
+      ukPeakRank: nextUkRank,
+    };
+
+    if (!prev.initialized || !soundAlertsEnabled) return;
+
+    const hourStr = `${String(selectedHourUtc).padStart(2, '0')}:00 UTC`;
+    const sectorChanged = prev.sectorId !== sector.id || prev.altitudeBand !== altitudeBand;
+
+    // 1. Selected sector entered High/Severe or user switched onto an active High/Severe sector
+    const sectorEscalated = sectorChanged ? nextSectorRank >= 2 : nextSectorRank > prev.sectorRank && nextSectorRank >= 2;
+
+    if (sectorEscalated) {
+      if (nextSectorSev === 'severe') {
+        if (playSevereCongestionWarning()) {
+          triggerSoundToast({
+            level: 'severe',
+            title: `SEVERE TRAFFIC WARNING · ${sector.icaoOrCode}`,
+            detail: `${sector.name} reached ${bandForecast.congestionScore}/100 (${bandForecast.projectedAircraft} ac/25nm) at ${hourStr}`,
+          });
+        }
+      } else if (nextSectorSev === 'high') {
+        if (playHighCongestionChime()) {
+          triggerSoundToast({
+            level: 'high',
+            title: `HIGH CONGESTION CAUTION · ${sector.icaoOrCode}`,
+            detail: `${sector.name} reached ${bandForecast.congestionScore}/100 (${bandForecast.projectedAircraft} ac/25nm) at ${hourStr}`,
+          });
+        }
+      }
+      return;
+    }
+
+    // 2. During 24h playback/scrubbing, also alert if the UK-wide peak hotspot crosses into High or Severe
+    if (!sectorChanged && nextUkRank > prev.ukPeakRank && nextUkRank >= 2) {
+      if (nextUkSev === 'severe') {
+        if (playSevereCongestionWarning()) {
+          triggerSoundToast({
+            level: 'severe',
+            title: 'UK PEAK SEVERE WARNING',
+            detail: `${ukSummary.peakSectorName} surged to ${ukSummary.peakScore}/100 at ${hourStr}`,
+          });
+        }
+      } else if (nextUkSev === 'high') {
+        if (playHighCongestionChime()) {
+          triggerSoundToast({
+            level: 'high',
+            title: 'UK PEAK TRAFFIC CAUTION',
+            detail: `${ukSummary.peakSectorName} rose to ${ukSummary.peakScore}/100 at ${hourStr}`,
+          });
+        }
+      }
+    }
+  }, [altitudeBand, data, selectedHourUtc, selectedSectorId, soundAlertsEnabled, triggerSoundToast]);
 
   const handleRetrain = useCallback(async (config?: TrainingConfig) => {
     setIsTraining(true);
@@ -181,7 +352,32 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="shrink-0">
+        <div className="shrink-0 flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleToggleSoundAlerts}
+            title={
+              soundAlertsEnabled
+                ? 'Cockpit audio alerts armed (chimes on High ≥52 & Severe ≥76 congestion). Click to mute.'
+                : 'Cockpit audio alerts muted. Click to enable.'
+            }
+            aria-pressed={soundAlertsEnabled}
+            className={`px-3 py-2 text-xs font-medium rounded border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              soundAlertsEnabled
+                ? activeSoundToast
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                  : 'bg-[#111827] border-cyan-500/50 text-cyan-200 hover:border-cyan-400'
+                : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            {soundAlertsEnabled ? (
+              <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+            )}
+            <span className="hidden sm:inline">{soundAlertsEnabled ? 'Audio Alerts On' : 'Alerts Muted'}</span>
+          </button>
+
           <button
             type="button"
             disabled={isTraining || loading}
@@ -193,6 +389,39 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Live Cockpit Audio Alert Toast Banner */}
+      {activeSoundToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`px-5 py-2 border-b text-xs flex items-center justify-between gap-4 shrink-0 ${
+            activeSoundToast.level === 'severe'
+              ? 'bg-red-950/80 border-red-700/80 text-red-100'
+              : 'bg-amber-950/75 border-amber-700/75 text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Volume2
+              className={`w-4 h-4 shrink-0 animate-pulse ${
+                activeSoundToast.level === 'severe' ? 'text-red-400' : 'text-amber-400'
+              }`}
+            />
+            <span className="font-mono-tabular font-bold tracking-wide shrink-0">
+              {activeSoundToast.title}
+            </span>
+            <span className="text-slate-200 truncate">{activeSoundToast.detail}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSoundToast(null)}
+            className="p-1 rounded hover:bg-black/25 text-slate-300 hover:text-white shrink-0"
+            aria-label="Dismiss audio alert banner"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Error Banner */}
       {error && (
@@ -249,6 +478,9 @@ export default function App() {
                 showChokepoints={showChokepoints}
                 onToggleChokepoints={() => setShowChokepoints((v) => !v)}
                 onCenterSelectedSector={handleCenterSelectedSector}
+                soundAlertsEnabled={soundAlertsEnabled}
+                onToggleSoundAlerts={handleToggleSoundAlerts}
+                onTestSoundAlert={handleTestSoundAlert}
               />
 
               <main className="flex-1 flex flex-col min-w-0 min-h-0">
