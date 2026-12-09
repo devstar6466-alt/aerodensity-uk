@@ -19,6 +19,7 @@ import type {
 } from '../shared/ukAirspace.ts';
 import { UK_SECTORS } from '../shared/ukAirspace.ts';
 import { getActiveAdsbDataset, lookupEmpiricalAdsbTarget } from './adsbIngestion.ts';
+import { getBankHolidayMap, getEventsForDate } from './ukEventsService.ts';
 import {
   getHistorical5YrWeather,
   getRegionBaseWeight,
@@ -47,6 +48,7 @@ const FEATURE_CATALOG: FeatureMeta[] = [
   { key: 'diurnalVfrSurge', label: 'Daylight × VFR Flyability Surge', description: 'Multiplicative surge when ceiling, wind, and visibility align in daylight' },
   { key: 'thermalSoaringSurge', label: 'Warm Thermal VMC Surge', description: 'Spring–summer warm clear-air cross-country & gliding amplification' },
   { key: 'fairWeekendSqueeze', label: 'Fair-Weather Weekend Squeeze', description: 'Multiplicative weekend surge when VFR flyability aligns with Sat/Sun demand' },
+  { key: 'bankHolidaySurge', label: 'UK Bank Holiday Surge', description: 'Elevated recreational GA & gliding activity on UK public holidays' },
 ];
 
 interface TrainedModelArtifact {
@@ -97,6 +99,7 @@ function extractFeatureVector(
     month: number;
     isDay: boolean;
     isWeekend: boolean;
+    isBankHoliday?: boolean;
     regionPrior: number;
   },
   includeWeekendInteraction: boolean
@@ -145,6 +148,7 @@ function extractFeatureVector(
   const thermalSoaringSurge =
     diurnalVfrSurge * (0.3 + 0.7 * tempComfort) * (0.35 + 0.65 * seasonWarmth) * (0.65 + 0.35 * skyClear);
   const fairWeekendSqueeze = includeWeekendInteraction ? diurnalVfrSurge * isWeekend : 0;
+  const bankHolidaySurge = params.isBankHoliday ? diurnalVfrSurge : 0;
 
   return [
     1,
@@ -161,6 +165,7 @@ function extractFeatureVector(
     diurnalVfrSurge,
     thermalSoaringSurge,
     fairWeekendSqueeze,
+    bankHolidaySurge,
   ];
 }
 
@@ -344,7 +349,10 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
     return cachedModelArtifact;
   }
 
-  const archive = await getHistorical5YrWeather();
+  const [archive, bankHolidayMap] = await Promise.all([
+    getHistorical5YrWeather(),
+    getBankHolidayMap(),
+  ]);
   const validationYear = Number(archive.endDate.slice(0, 4));
   const validationSplitDate = `${validationYear}-01-01`;
   const trainCutoffDate =
@@ -417,6 +425,8 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
     }
 
     const isWeekend = rec.dayOfWeek === 0 || rec.dayOfWeek === 6;
+    const bhEvent = bankHolidayMap.get(rec.dateIso);
+    const isBankHoliday = Boolean(bhEvent && (bhEvent.regionKeys as string[]).includes(rec.regionKey));
     const regionPrior = getRegionBaseWeight(rec.regionKey);
     const fv = extractFeatureVector(
       {
@@ -432,6 +442,7 @@ export async function trainOrGetModel(config?: Partial<TrainingConfig>, forceRet
         month: rec.month,
         isDay: rec.isDay,
         isWeekend,
+        isBankHoliday,
         regionPrior,
       },
       effectiveConfig.includeWeekendInteraction
@@ -758,9 +769,12 @@ function buildDrivers(w: HourlyWeatherSnapshot, sector: UkSector, isWeekend: boo
 }
 
 export async function generateNextDayForecast(config?: Partial<TrainingConfig>, forceRetrain = false): Promise<ForecastResponse> {
-  const [model, forecast] = await Promise.all([
+  const [model, forecast, tomorrowEvents] = await Promise.all([
     trainOrGetModel(config, forceRetrain),
     getTomorrowUkForecast(UK_SECTORS),
+    getEventsForDate(
+      new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    ),
   ]);
 
   const targetMonth = Number(forecast.targetDateIso.slice(5, 7));
@@ -777,6 +791,15 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
   for (const sector of UK_SECTORS) {
     const weatherHours = forecast.bySector[sector.id];
     const hourEntries: SectorHourForecast[] = [];
+    const sectorEvents = tomorrowEvents.filter(
+      (ev) =>
+        ev.regionKeys.includes(sector.region) &&
+        (!ev.sectorIds || ev.sectorIds.includes(sector.id))
+    );
+    const isBankHoliday = sectorEvents.some((ev) => ev.kind === 'bank-holiday');
+    const daytimeEventDelta = sectorEvents
+      .filter((ev) => ev.kind !== 'bank-holiday')
+      .reduce((acc, ev) => acc + ev.congestionDelta, 0);
 
     for (let h = 0; h < 24; h++) {
       const w = weatherHours[h];
@@ -795,6 +818,7 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
           month: targetMonth,
           isDay: w.isDay,
           isWeekend: forecast.isWeekend,
+          isBankHoliday,
           regionPrior,
         },
         model.config.includeWeekendInteraction
@@ -803,7 +827,8 @@ export async function generateNextDayForecast(config?: Partial<TrainingConfig>, 
       // Base regression score calibrated by sector-specific local traffic & chokepoint compression
       const rawPred = dot(model.weights, fv);
       const sectorMultiplier = 0.62 + 0.48 * sector.baseTrafficWeight + 0.16 * sector.tmaPinchFactor;
-      const allScore = Math.round(clamp(rawPred * sectorMultiplier, 1, 99));
+      const eventOffset = w.isDay && h >= 8 && h <= 18 ? daytimeEventDelta : 0;
+      const allScore = Math.round(clamp(rawPred * sectorMultiplier + eventOffset, 1, 99));
 
       // Altitude Band Splits driven by physical aviation mechanics:
       // 1) SFC - 1,500 ft: heavy around GA airfields (circuits, microlights, approach/departure)
